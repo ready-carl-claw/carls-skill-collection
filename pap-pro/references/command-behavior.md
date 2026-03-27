@@ -73,13 +73,14 @@ Expected flow:
 ## `/pap-pro steer <content>`
 
 Expected flow:
-1. Append one new active steer line with no timestamp:
-   `- <content>`
+1. Append one new indexed active steer line:
+   `- [N] <content>` where `N` is the next index.
 2. Preserve the hand-editable one-line format.
 3. Do not use an `[incorporated]` state.
-4. Only mark steer as `[done]` when the user steer is actually fulfilled.
-5. On the next Planner replan, treat every non-`[done]` steer item as active and as the highest-priority planning input.
-6. While active steer remains unfulfilled, immediate tasks should stay focused on that steer rather than drifting back to unrelated work.
+4. Only mark steer as `[done]` when the user-facing outcome described by that steer is actually fulfilled.
+5. On the next Planner replan, select the highest unresolved steer index first.
+6. Rewrite the immediate active task set from that steer and do not preserve unrelated active tasks.
+7. While active steer remains unfulfilled, immediate tasks should stay focused on that steer rather than drifting back to unrelated work.
 
 ## `/pap-pro unblock <description>`
 

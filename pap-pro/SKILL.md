@@ -128,14 +128,16 @@ python3 skills/pap-pro/scripts/pap_pro.py status --project-root "/abs/path/to/pr
 
 ## `/pap-pro steer <content>`
 
-Append exactly one new steer line to `UserSteer.md` with no timestamps:
-- active: `- <content>`
-- done: `- [done] <content>`
+Append exactly one new steer line to `UserSteer.md` using indexed form:
+- active: `- [N] <content>`
+- done: `- [done][N] <content>`
 
 Rules:
 - do not use `[incorporated]`
-- any steer that is not marked `[done]` remains active and should dominate immediate replanning focus
-- do not return to unrelated work while active steer remains unfulfilled
+- highest unresolved index wins
+- planner should rebuild the immediate active task set from the highest unresolved steer instead of preserving unrelated active tasks
+- do not return to unrelated work while any active steer remains unfulfilled
+- do not mark a steer `[done]` unless the user-facing outcome described by that steer is actually satisfied
 
 Use:
 

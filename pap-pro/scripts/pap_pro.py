@@ -338,32 +338,45 @@ def find_task(tasks: list[dict[str, Any]], task_id: str) -> dict[str, Any]:
     raise SystemExit(f"Task not found: {task_id}")
 
 
-def parse_user_steer(text: str) -> list[dict[str, str | None]]:
-    items: list[dict[str, str | None]] = []
+def parse_user_steer(text: str) -> list[dict[str, Any]]:
+    items: list[dict[str, Any]] = []
+    next_fallback_index = 1
     for line in text.splitlines():
         s = line.strip()
         if not s.startswith("-"):
             continue
         body = s[1:].strip()
-        m = re.match(r"^\[(done)\]\s+(.*)$", body, flags=re.IGNORECASE)
-        if m:
-            items.append({"state": m.group(1).lower(), "text": m.group(2).strip()})
-        else:
-            body = re.sub(r"^\[(incorporated)\]\s+", "", body, flags=re.IGNORECASE)
-            items.append({"state": None, "text": body.strip()})
+        m_done = re.match(r"^\[done\]\[(\d+)\]\s+(.*)$", body, flags=re.IGNORECASE)
+        if m_done:
+            idx = int(m_done.group(1))
+            items.append({"state": "done", "index": idx, "text": m_done.group(2).strip()})
+            next_fallback_index = max(next_fallback_index, idx + 1)
+            continue
+        m_active = re.match(r"^\[(\d+)\]\s+(.*)$", body)
+        if m_active:
+            idx = int(m_active.group(1))
+            items.append({"state": None, "index": idx, "text": m_active.group(2).strip()})
+            next_fallback_index = max(next_fallback_index, idx + 1)
+            continue
+        body = re.sub(r"^\[(incorporated)\]\s+", "", body, flags=re.IGNORECASE)
+        items.append({"state": None, "index": next_fallback_index, "text": body.strip()})
+        next_fallback_index += 1
     return items
 
 
-def rewrite_user_steer(project_root: Path, items: list[dict[str, str | None]], project_name: str | None = None) -> None:
+def rewrite_user_steer(project_root: Path, items: list[dict[str, Any]], project_name: str | None = None) -> None:
     current = read_text(project_root / "UserSteer.md")
     title = project_name
     if not title:
         m = re.match(r"^#\s+(.+?)\s+User Steer\s*$", current.splitlines()[0] if current else "")
         title = m.group(1) if m else "Project"
     out = [f"# {title} User Steer", ""]
-    for item in items:
-        prefix = f"[{item['state']}] " if item.get("state") else ""
-        out.append(f"- {prefix}{item['text']}")
+    for item in sorted(items, key=lambda x: int(x.get('index') or 0)):
+        idx = int(item.get('index') or 0)
+        if item.get('state') == 'done':
+            out.append(f"- [done][{idx}] {item['text']}")
+        else:
+            out.append(f"- [{idx}] {item['text']}")
     write_text(project_root / "UserSteer.md", "\n".join(out).rstrip() + "\n")
 
 
@@ -594,8 +607,11 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_steer(args: argparse.Namespace) -> int:
     project_root = Path(args.project_root).expanduser().resolve()
     ensure_layout(project_root)
-    append_line(project_root / "UserSteer.md", f"- {args.text.strip()}")
-    print_json({"projectRoot": str(project_root), "appended": True, "line": args.text.strip()})
+    items = parse_user_steer(read_text(project_root / "UserSteer.md"))
+    next_index = max([int(item.get('index') or 0) for item in items], default=0) + 1
+    items.append({"state": None, "index": next_index, "text": args.text.strip()})
+    rewrite_user_steer(project_root, items)
+    print_json({"projectRoot": str(project_root), "appended": True, "index": next_index, "line": args.text.strip()})
     return 0
 
 
@@ -855,14 +871,14 @@ def cmd_mark_steer(args: argparse.Namespace) -> int:
     project_root = Path(args.project_root).expanduser().resolve()
     ensure_layout(project_root)
     items = parse_user_steer(read_text(project_root / "UserSteer.md"))
-    idx = args.index - 1
-    if idx < 0 or idx >= len(items):
-        raise SystemExit(f"Steer index out of range: {args.index}")
+    target = next((item for item in items if int(item.get('index') or 0) == args.index), None)
+    if target is None:
+        raise SystemExit(f"Steer index not found: {args.index}")
     if args.state not in {"done"}:
         raise SystemExit("state must be done")
-    items[idx]["state"] = args.state
+    target["state"] = args.state
     rewrite_user_steer(project_root, items)
-    print_json({"projectRoot": str(project_root), "updated": True, "index": args.index, "state": args.state, "text": items[idx]["text"]})
+    print_json({"projectRoot": str(project_root), "updated": True, "index": args.index, "state": args.state, "text": target["text"]})
     return 0
 
 
@@ -885,6 +901,7 @@ def cmd_replan_from_steer(args: argparse.Namespace) -> int:
     steer_items = parse_user_steer(read_text(project_root / "UserSteer.md"))
     actionable_steer = [item for item in steer_items if item.get("text")]
     active_steer = [item for item in steer_items if item.get("state") is None and item.get("text")]
+    primary_steer = max(active_steer, key=lambda x: int(x.get('index') or 0)) if active_steer else None
     tasks = parse_todo_tasks(read_text(todo_path))
     plan_text = read_text(plan_path).rstrip()
     progress_text = read_text(progress_path)
@@ -898,8 +915,9 @@ def cmd_replan_from_steer(args: argparse.Namespace) -> int:
     active_steer_texts = [item['text'] for item in active_steer]
     steer_blob = "\n".join(steer_texts).lower()
     active_steer_blob = "\n".join(active_steer_texts).lower()
+    primary_steer_text = (primary_steer.get('text') if primary_steer else '') or ''
     dominant_focus = "viewer-hotspot" if "viewer" in plan_text.lower() or "power wrap" in plan_text.lower() else "general"
-    priority_blob = active_steer_blob if active_steer else steer_blob
+    priority_blob = primary_steer_text.lower() if primary_steer else (active_steer_blob if active_steer else steer_blob)
     if "does not read as a hand" in priority_blob or "hand model" in priority_blob:
         dominant_focus = "baseline-quality"
     elif "validator" in priority_blob or "browser tool" in priority_blob:
@@ -925,23 +943,54 @@ def cmd_replan_from_steer(args: argparse.Namespace) -> int:
     kept_tasks: list[dict[str, Any]] = [t for t in in_flight_tasks if t.get("state") in {"Scoped", "Implemented", "Rejected", "Revised"}]
     removed_ids = [t["task_id"] for t in stale_validated]
     if active_steer:
-        unrelated = [t for t in kept_tasks if not any(word in ((t.get('title') or '') + ' ' + (t.get('completion_summary') or '')).lower() for word in ['visualizer', 'viewer', 'baseline', 'reference', 'browser', 'validation'])]
-        removed_ids.extend(t['task_id'] for t in unrelated)
-        kept_tasks = [t for t in kept_tasks if t not in unrelated]
+        removed_ids.extend(t['task_id'] for t in kept_tasks)
+        kept_tasks = []
 
     existing_titles = {(t.get('title') or '').lower() for t in kept_tasks}
     desired_tasks: list[dict[str, str]] = []
 
     if active_steer:
-        if not any("visualizer" in title or "viewer" in title or "baseline" in title or "reference" in title for title in existing_titles):
+        desired_tasks = []
+        primary = primary_steer_text.lower()
+        if any(k in primary for k in ['visualizer', 'viewer', 'mouse', 'viewpoint', 'camera', 'zoomed in']):
             desired_tasks.append({
                 "title": "Make the live visualizer actually work for the user",
                 "completion_summary": "The visualizer works for Carl with controllable viewpoint and coherent model presentation",
-                "context": "There is still active user steer saying to stop other work until the visualizer actually works and the model presentation is coherent.",
+                "context": f"Primary active steer #{int(primary_steer.get('index'))} says the visualizer does not yet work for the user.",
                 "workload": "Focus the immediate task set on resolving the user's still-unfulfilled visualizer complaints before returning to unrelated branch refinement.",
-                "constraints": "Do not drift back to unrelated hotspot work while active steer remains unresolved.",
+                "constraints": "Do not drift back to unrelated hotspot work while this steer remains unresolved.",
                 "completion": "The user-facing visualizer works: viewpoint control is usable and the model presentation is coherent enough for review.",
-                "next": "Once the steer is truly satisfied, either mark the steer done or continue with the next highest-leverage branch task.",
+                "next": "Only after the user-facing viewer problem is really solved should the project consider returning to broader branch refinement.",
+            })
+        elif any(k in primary for k in ['validator', 'browser screenshot', 'browser tool', 'reference', 'serious visual inspection']):
+            desired_tasks.append({
+                "title": "Ground validation in live browser evidence and external references",
+                "completion_summary": "Validation uses real browser inspection, screenshots, and external references instead of shallow file-only checks",
+                "context": f"Primary active steer #{int(primary_steer.get('index'))} explicitly demands serious browser-based validation and comparison to real references.",
+                "workload": "Make the next validation path depend on live route manipulation, screenshots, and comparison against external references.",
+                "constraints": "Do not allow file-only or superficial validation while this steer remains unresolved.",
+                "completion": "The validation path is grounded in browser evidence and real references.",
+                "next": "Use the stronger evidence standard to accept or reject the next visible branch result.",
+            })
+        elif any(k in primary for k in ['hand model', 'does not read as a hand', 'gauntlet']):
+            desired_tasks.append({
+                "title": "Replace or confirm the hand-first baseline against real references",
+                "completion_summary": "The project explicitly resolves whether the baseline is good enough or needs replacement before more refinement",
+                "context": f"Primary active steer #{int(primary_steer.get('index'))} says the model may not read as a hand or gauntlet and may require a proper baseline replacement.",
+                "workload": "Use the live route and real references to decide whether to keep or replace the current hand-first baseline.",
+                "constraints": "Do not assume the current baseline is acceptable just because it is already in use.",
+                "completion": "A grounded keep-or-replace baseline decision exists and is reflected in immediate work.",
+                "next": "If replacement is still needed, do it before further downstream refinement.",
+            })
+        else:
+            desired_tasks.append({
+                "title": "Execute the newest unresolved user steer directly",
+                "completion_summary": "Immediate work is rewritten around the newest unresolved user steer",
+                "context": f"Primary active steer #{int(primary_steer.get('index'))}: {primary_steer.get('text')}",
+                "workload": "Rewrite immediate work around this newest unresolved steer and make concrete progress on it.",
+                "constraints": "Do not preserve unrelated active tasks while this steer is unresolved.",
+                "completion": "This steer is either clearly fulfilled or concretely advanced with evidence.",
+                "next": "Only after this steer is fulfilled should the planner consider the next unresolved steer.",
             })
     elif dominant_focus == "baseline-quality":
         if not any("baseline" in title or "hand model" in title or "reference" in title for title in existing_titles):
